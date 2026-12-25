@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <base href="/lamm-clone-v2/">
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="description" content="لمة - ساحة ألعاب جماعية أونلاين وعلى نفس الجهاز (كَلِمَتي و X-O)">
+  <meta name="theme-color" content="#0E7C72">
+  <link rel="preconnect" href="https://lamma-clone-server.workers.dev">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preload" href="flutter_bootstrap.js" as="script">
+  <link rel="preload" href="main.dart.js" as="script">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="manifest" href="manifest.json">
+  <title>لمة - ساحة الألعاب الجماعية</title>
+  <style>
+    body { margin: 0; background: #FFF8E7; font-family: 'Cairo', sans-serif; }
+    #splash { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
+    #splash .card { background: #fff; border: 2px solid #172554; border-radius: 24px; padding: 40px 56px; text-align: center; box-shadow: 0 4px 24px rgba(0,0,0,.08); }
+    #splash h1 { display: inline-block; background: #172554; color: #FFD166; margin: 0 0 16px; padding: 8px 28px; border-radius: 16px; font-size: 48px; }
+    .spinner { width: 32px; height: 32px; border: 4px solid #FDE8D8; border-top-color: #E4572E; border-radius: 50%; margin: 0 auto; animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="splash">
+    <div class="card">
+      <h1>لمة</h1>
+      <div class="spinner"></div>
+    </div>
+  </div>
+  <script>
+    // نظام الصوت المولّد لـ«لمة» — WebAudio synth من غير أي ملفات صوت.
+    // Dart بيناديه عن طريق SoundService (dart:js_interop).
+    // كل الدوال no-op بهدوء لو WebAudio مش متاح.
+    (function () {
+      var ctx = null, master = null, engine = null, engineVol = 1;
+
+      function ac() {
+        if (!ctx) {
+          var AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return null;
+          ctx = new AC();
+          master = ctx.createGain();
+          master.gain.value = 1;
+          master.connect(ctx.destination);
+        }
+        if (ctx.state === 'suspended') ctx.resume();
+        return ctx;
+      }
+
+      function env(g, t, dur, vol) {
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(Math.max(vol, 0.0001), t + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      }
+
+      // playTone({wave, freq, freqEnd, dur, vol, delay})
+      function playTone(o) {
+        var c = ac(); if (!c || !o) return;
+        var t = c.currentTime + (o.delay || 0);
+        var dur = o.dur || 0.15;
+        var osc = c.createOscillator(), g = c.createGain();
+        osc.type = o.wave || 'sine';
+        osc.frequency.setValueAtTime(o.freq || 440, t);
+        if (o.freqEnd) osc.frequency.exponentialRampToValueAtTime(Math.max(o.freqEnd, 1), t + dur);
+        env(g, t, dur, o.vol != null ? o.vol : 0.5);
+        osc.connect(g); g.connect(master);
+        osc.start(t); osc.stop(t + dur + 0.05);
+      }
+
+      var noiseBuf = null;
+      // playNoise({dur, vol, delay})
+      function playNoise(o) {
+        var c = ac(); if (!c || !o) return;
+        if (!noiseBuf) {
+          noiseBuf = c.createBuffer(1, c.sampleRate, c.sampleRate);
+          var d = noiseBuf.getChannelData(0);
+          for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        }
+        var t = c.currentTime + (o.delay || 0);
+        var dur = o.dur || 0.2;
+        var src = c.createBufferSource();
+        src.buffer = noiseBuf; src.loop = true;
+        var g = c.createGain();
+        env(g, t, dur, o.vol != null ? o.vol : 0.4);
+        src.connect(g); g.connect(master);
+        src.start(t); src.stop(t + dur + 0.05);
+      }
+
+      // الموتورات الأربعة: تردد أساسي + نغمة مساعدة + فلتر.
+      var ENGINES = {
+        car:     { type: 'sawtooth', base: 55,  sub: 27.5, subType: 'sine',     gain: 0.50, cutoff: 900 },
+        diesel:  { type: 'square',   base: 42,  sub: 21,   subType: 'sine',     gain: 0.50, cutoff: 700, chop: 13 },
+        scooter: { type: 'sawtooth', base: 170, sub: 340,  subType: 'sawtooth', gain: 0.32, cutoff: 1800 },
+        small:   { type: 'triangle', base: 105, sub: 210,  subType: 'sine',     gain: 0.40, cutoff: 1200 }
+      };
+
+      function startEngine(type) {
+        var c = ac(); if (!c) return;
+        stopEngine();
+        var cfg = ENGINES[type] || ENGINES.small;
+        var g = c.createGain();
+        g.gain.value = 0.0001;
+        g.gain.linearRampToValueAtTime(0.10 * cfg.gain * engineVol, c.currentTime + 0.3);
+        var o1 = c.createOscillator(); o1.type = cfg.type; o1.frequency.value = cfg.base;
+        var o2 = c.createOscillator(); o2.type = cfg.subType; o2.frequency.value = cfg.sub;
+        var f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = cfg.cutoff;
+        o1.connect(f); o2.connect(f); f.connect(g); g.connect(master);
+        var lfo = null, lfoGain = null;
+        if (cfg.chop) {
+          // الديزل خشن متقطع: LFO بيقطّع العلو.
+          lfo = c.createOscillator(); lfo.frequency.value = cfg.chop;
+          lfoGain = c.createGain(); lfoGain.gain.value = 0.06 * cfg.gain * engineVol;
+          lfo.connect(lfoGain); lfoGain.connect(g.gain); lfo.start();
+        }
+        o1.start(); o2.start();
+        engine = { cfg: cfg, o1: o1, o2: o2, g: g, lfo: lfo, speed: 0 };
+      }
+
+      // setEngineSpeed(v 0..1): بيزود التردد والعلو مع السرعة.
+      function setEngineSpeed(v) {
+        if (!engine || !ctx) return;
+        v = Math.max(0, Math.min(1, v || 0));
+        engine.speed = v;
+        var t = ctx.currentTime;
+        var m = 1 + v * 1.4;
+        engine.o1.frequency.setTargetAtTime(engine.cfg.base * m, t, 0.08);
+        engine.o2.frequency.setTargetAtTime(engine.cfg.sub * m, t, 0.08);
+        engine.g.gain.setTargetAtTime((0.10 + v * 0.22) * engine.cfg.gain * engineVol, t, 0.1);
+      }
+
+      function setEngineVolume(v) {
+        engineVol = Math.max(0, Math.min(1, v == null ? 1 : v));
+        if (engine) setEngineSpeed(engine.speed);
+      }
+
+      function stopEngine() {
+        if (!engine) return;
+        try { engine.o1.stop(); engine.o2.stop(); if (engine.lfo) engine.lfo.stop(); } catch (e) {}
+        try { engine.g.disconnect(); } catch (e) {}
+        engine = null;
+      }
+
+      function playHorn() {
+        playTone({ wave: 'square', freq: 370, dur: 0.45, vol: 0.35 });
+        playTone({ wave: 'square', freq: 466, dur: 0.45, vol: 0.35 });
+      }
+
+      window.lammaSound = {
+        playTone: playTone,
+        playNoise: playNoise,
+        startEngine: startEngine,
+        setEngineSpeed: setEngineSpeed,
+        setEngineVolume: setEngineVolume,
+        stopEngine: stopEngine,
+        playHorn: playHorn,
+        setMasterVolume: function (v) {
+          var c = ac();
+          if (c && master) master.gain.value = Math.max(0, Math.min(1, v == null ? 1 : v));
+        }
+      };
+    })();
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var s = document.getElementById('splash');
+      if (s) s.remove();
+    });
+  </script>
+</body>
+</html>
